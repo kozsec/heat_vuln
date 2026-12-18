@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X CVEダッシュボード | heat_vuln</title>
+<meta name="description" content="Xで投稿本文に完全なCVE番号を含む投稿を、依頼があった日に1日1回、過去24時間分収集して集計。CVE番号ごとの投稿数と上位10件の累積推移を、CISA KEV・CVSS・事業者/製品・EPSS・公開PoCとあわせて表示します。">
+<style>
+  :root{
+    --bg:#ffffff; --surface:#f6f8fa; --text:#1f2328; --muted:#59636e;
+    --border:#d1d9e0; --accent:#0969da; --danger:#cf222e; --danger-bg:#ffebe9;
+    --warn:#9a6700; --warn-bg:#fff8c5; --bar:#0969da;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0d1117; --surface:#151b23; --text:#e6edf3; --muted:#9198a1;
+      --border:#3d444d; --accent:#4493f8; --danger:#f85149; --danger-bg:#3d1417;
+      --warn:#d29922; --warn-bg:#2e2a12; --bar:#4493f8;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif;
+       font-size:15px;line-height:1.55}
+  main{max-width:1080px;margin:0 auto;padding:20px 16px 40px}
+  h1{font-size:22px;margin:0 0 4px}
+  h2{font-size:17px;margin:26px 0 8px}
+  .muted{color:var(--muted)} .small{font-size:12.5px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px 20px;margin:10px 0 4px}
+  .meta b{font-size:18px}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0 6px}
+  .controls input[type=search]{flex:1 1 240px;padding:8px 10px;border:1px solid var(--border);
+    border-radius:8px;background:var(--bg);color:var(--text);font-size:15px}
+  .chip{padding:6px 12px;border:1px solid var(--border);border-radius:999px;
+    background:var(--surface);color:var(--text);cursor:pointer;font-size:13.5px}
+  .chip[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
+  .panel{border:1px solid var(--border);border-radius:10px;overflow-y:auto;overflow-x:auto;
+    scrollbar-gutter:stable}
+  .panel-ranking{max-height:60vh}
+  .panel-posts{max-height:50vh}
+  @media (max-width:640px){.panel-ranking{max-height:52dvh}.panel-posts{max-height:46dvh}}
+  table{border-collapse:collapse;width:100%;min-width:640px}
+  thead th{position:sticky;top:0;background:var(--surface);z-index:1;text-align:left;
+    padding:8px 10px;border-bottom:1px solid var(--border);font-size:13px;color:var(--muted)}
+  tbody td{padding:10px;border-bottom:1px solid var(--border);vertical-align:top}
+  tbody tr:last-child td{border-bottom:none}
+  .rank{font-weight:700;white-space:nowrap}
+  .cve-id{font-weight:700;font-size:16px}
+  .cve-id a{color:var(--accent);text-decoration:none}
+  .cve-id a:hover{text-decoration:underline}
+  .badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:700;
+    vertical-align:middle;margin-left:6px}
+  .badge-kev{background:var(--danger-bg);color:var(--danger);border:1px solid var(--danger)}
+  .badge-poc{background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn)}
+  .poc-links{margin-top:2px}
+  .poc-links a{margin-right:10px;white-space:nowrap}
+  .badge-none{background:var(--surface);color:var(--muted);border:1px solid var(--border);font-weight:400}
+  .cvss-critical{color:var(--danger);font-weight:800}
+  .cvss-high{font-weight:800}
+  .vector{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;
+    word-break:break-all}
+  .vector .danger{font-weight:800;color:var(--danger)}
+  .epss-high{font-weight:800;color:var(--danger)}
+  .count-cell{white-space:nowrap;text-align:right}
+  .count-num{font-weight:800;font-size:17px}
+  .bar-wrap{height:6px;background:var(--surface);border-radius:3px;margin-top:4px;width:90px;margin-left:auto}
+  .bar{height:6px;background:var(--bar);border-radius:3px}
+  ul.posts{list-style:none;margin:0;padding:0}
+  ul.posts li{padding:9px 12px;border-bottom:1px solid var(--border)}
+  ul.posts li:last-child{border-bottom:none}
+  .post-cve{display:inline-block;background:var(--surface);border:1px solid var(--border);
+    border-radius:6px;padding:0 6px;margin:2px 4px 2px 0;font-size:12.5px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  a{color:var(--accent)}
+  .note{background:var(--warn-bg);border:1px solid var(--warn);border-radius:8px;padding:8px 12px;margin:12px 0}
+  .chart-wrap{border:1px solid var(--border);border-radius:10px;overflow-x:auto;padding:8px 4px 2px}
+  .chart-wrap svg{display:block;min-width:640px;width:100%;height:auto}
+  .chart-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:8px 2px 0;font-size:13px}
+  .chart-legend .item{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .chart-legend .swatch{width:18px;height:3px;border-radius:2px;flex:none}
+  footer{margin-top:28px}
+</style>
+</head>
+<body>
+<main>
+  <h1>X CVEダッシュボード</h1>
+  <div class="muted small">Xで投稿本文に完全なCVE番号を含む投稿を、依頼があった日に1日1回、過去24時間分収集し、投稿IDで重複排除して集計しています。リンク先の記事やカードは数えていません。表示データの対象期間は下記のとおりです。</div>
+
+  <div class="meta" id="meta"><span class="muted">読み込み中…</span></div>
+  <div id="building-note"></div>
+
+  <div class="controls">
+    <input type="search" id="q" placeholder="CVE番号・事業者名・製品名で絞り込み" aria-label="絞り込み検索">
+    <button class="chip" data-filter="all" aria-pressed="true">すべて</button>
+    <button class="chip" data-filter="kev" aria-pressed="false">KEV掲載あり</button>
+    <button class="chip" data-filter="epss" aria-pressed="false">高EPSS</button>
+    <button class="chip" data-filter="kev-epss" aria-pressed="false">KEVまたは高EPSS</button>
+    <button class="chip" data-filter="poc" aria-pressed="false">PoCあり</button>
+  </div>
+  <div class="muted small" id="filter-status"></div>
+
+  <h2>上位10 CVEの累積投稿数</h2>
+  <div class="muted small" id="chart-note">対象期間の開始時点を0として、投稿時刻順に累積した件数です。横軸は時間（JST）、縦軸は累積投稿件数。</div>
+  <div class="chart-wrap" id="chart"><span class="muted">読み込み中…</span></div>
+  <div class="chart-legend" id="chart-legend"></div>
+
+  <h2>CVEランキング</h2>
+  <div class="muted small">太字＝ネットワーク経由（AV:N）・攻撃条件が容易（AC:L）・権限不要（PR:N）・操作不要（UI:N）・影響Highなど危険な要素。欄内をスクロールできます。</div>
+  <div class="panel panel-ranking" id="ranking-panel">
+    <table>
+      <thead><tr><th>順位</th><th>CVE番号・付加情報</th><th style="text-align:right">投稿数</th></tr></thead>
+      <tbody id="ranking-body"><tr><td colspan="3" class="muted">読み込み中…</td></tr></tbody>
+    </table>
+  </div>
+
+
+  <footer class="muted small">
+    データ: <a href="data/cve.json">data/cve.json</a>（依頼があった日に1日1回、過去24時間分を収集して更新）／
+    出典: X検索、CISA KEVカタログ、FIRST EPSS、CVE Record（不足時はNVD）、
+    公開PoCはExploit-DB・Nucleiテンプレート・GitHub上のリポジトリ（PoC-in-GitHub）で確認。
+    「PoC未確認」は上記出典で見つからなかったという意味で、存在しないことの証明ではありません。
+    リンク先のコードは未検証のものを含むため、実行は自己責任で。
+    EPSS・CVSSが「未公表」のものは、値が0という意味ではありません。
+  </footer>
+</main>
+
+<script>
+"use strict";
+const DANGEROUS = new Set(["AV:N","AC:L","AT:N","PR:N","UI:N","S:C","C:H","I:H","A:H",
+  "VC:H","VI:H","VA:H","SC:H","SI:H","SA:H","E:F","E:H"]);
+let DATA = null;
+let filterMode = "all";
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function fmtDateTime(iso){
+  if(!iso) return "—";
+  const d = new Date(iso);
+  return d.toLocaleString("ja-JP",{timeZone:"Asia/Tokyo",month:"numeric",day:"numeric",
+    hour:"2-digit",minute:"2-digit"}) + " JST";
+}
+function isHighEpss(e){
+  const s = e && e.epss && e.epss.score, p = e && e.epss && e.epss.percentile;
+  return (s != null && s >= 0.1) || (p != null && p >= 0.9);
+}
+function matchesMode(row){
+  const e = row.enrichment || {};
+  const kev = !!(e.kev && e.kev.listed);
+  if(filterMode === "kev") return kev;
+  if(filterMode === "epss") return isHighEpss(e);
+  if(filterMode === "kev-epss") return kev || isHighEpss(e);
+  if(filterMode === "poc") return !!(e.poc && e.poc.status === "found");
+  return true;
+}
+function rowText(row){
+  const e = row.enrichment || {};
+  return [row.cve_id, ...(e.vendors||[]), ...(e.products||[]), e.title||""].join(" ").toLowerCase();
+}
+function vectorHtml(vector){
+  return vector.split("/").map(part =>
+    DANGEROUS.has(part) ? `<span class="danger">${esc(part)}</span>` : esc(part)
+  ).join("/");
+}
+function enrichmentHtml(row){
+  const e = row.enrichment;
+  if(!e) return `<div class="muted small">付加情報は未取得</div>`;
+  const parts = [];
+  const vendors = (e.vendors||[]).join(", ");
+  const products = (e.products||[]);
+  if(vendors || products.length){
+    const shown = products.slice(0,3).join(", ");
+    const rest = products.length > 3 ? ` 他${products.length-3}件` : "";
+    parts.push(`<div>${esc(vendors)}${vendors && products.length ? " / " : ""}${esc(shown)}${rest}</div>`);
+  }
+  if(e.cvss){
+    const score = e.cvss.base_score;
+    const cls = score >= 9 ? "cvss-critical" : (score >= 7 ? "cvss-high" : "");
+    parts.push(`<div>CVSS ${esc(e.cvss.version)} <span class="${cls}">${esc(score)} ${esc(e.cvss.base_severity||"")}</span>
+      <span class="vector">${vectorHtml(e.cvss.vector||"")}</span></div>`);
+  }else{
+    parts.push(`<div class="muted">CVSS 未公表</div>`);
+  }
+  const epss = e.epss || {};
+  if(epss.score != null){
+    const pct = (epss.score*100).toFixed(2) + "%";
+    const top = epss.percentile != null ? `（上位${((1-epss.percentile)*100).toFixed(1)}%）` : "";
+    const cls = isHighEpss(e) ? "epss-high" : "";
+    parts.push(`<div>EPSS <span class="${cls}">${pct}</span>${top} <span class="muted small">${esc(epss.date||"")}</span></div>`);
+  }else{
+    parts.push(`<div class="muted">EPSS 未公表</div>`);
+  }
+  parts.push(pocHtml(e));
+  return parts.join("");
+}
+function pocHtml(e){
+  const poc = e.poc;
+  if(!poc || poc.status === "unknown") return `<div class="muted">PoC 未調査</div>`;
+  if(poc.status !== "found" || !(poc.links||[]).length)
+    return `<div class="muted">PoC 未確認 <span class="small">（Exploit-DB / Nuclei / GitHub）</span></div>`;
+  const c = poc.counts || {};
+  const counts = [
+    c.exploitdb ? `Exploit-DB ${c.exploitdb}件` : "",
+    c.nuclei ? `Nuclei ${c.nuclei}件` : "",
+    c.github_repos ? `GitHub ${c.github_repos}件` : "",
+  ].filter(Boolean).join(" / ");
+  const links = poc.links.map(l => {
+    const label = l.source === "GitHub" ? `GitHub: ${l.title||""}${l.stars!=null ? ` ★${l.stars}` : ""}`
+      : l.source === "Exploit-DB" ? `Exploit-DB${l.verified ? "（verified）" : ""}`
+      : "Nucleiテンプレート";
+    return `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.title||"")}">${esc(label)}</a>`;
+  }).join("");
+  return `<div class="poc-links"><span class="badge badge-poc" style="margin-left:0">PoCあり</span>
+    <span class="muted small">${esc(counts)}</span><br>${links}</div>`;
+}
+function kevBadge(row){
+  const kev = row.enrichment && row.enrichment.kev;
+  if(!kev || kev.listed == null) return `<span class="badge badge-none">KEV未確認</span>`;
+  if(!kev.listed) return `<span class="badge badge-none">KEV掲載なし</span>`;
+  let label = "KEV掲載あり";
+  if(kev.known_ransomware_campaign_use === "Known") label += "・ランサムウェア悪用あり";
+  const dates = [kev.date_added ? `掲載 ${kev.date_added}` : "",
+                 kev.due_date ? `期限 ${kev.due_date}` : ""].filter(Boolean).join(" / ");
+  return `<span class="badge badge-kev">${esc(label)}</span>` +
+         (dates ? ` <span class="muted small">${esc(dates)}</span>` : "");
+}
+const CHART_COLORS = ["#0969da","#cf222e","#1a7f37","#bf8700","#8250df",
+  "#bc4c00","#0550ae","#116329","#d1242f","#6e7781"];
+function renderChart(){
+  const chartEl = document.getElementById("chart");
+  const legendEl = document.getElementById("chart-legend");
+  if(!DATA || !DATA.post_times || !DATA.ranking){ chartEl.innerHTML = ""; return; }
+  const top = [...DATA.ranking].sort((a,b) => b.count - a.count).slice(0,10);
+  const start = new Date(DATA.window.start_jst).getTime();
+  const end = new Date(DATA.window.end_jst).getTime();
+  const timesByCve = new Map(top.map(r => [r.cve_id, []]));
+  for(const p of DATA.post_times){
+    const t = new Date(p.t).getTime();
+    if(!(t >= start && t <= end)) continue;
+    for(const c of p.cve_ids) if(timesByCve.has(c)) timesByCve.get(c).push(t);
+  }
+  const series = top.map((row,i) => {
+    const times = timesByCve.get(row.cve_id).sort((a,b) => a-b);
+    return {cve: row.cve_id, total: times.length, times, color: CHART_COLORS[i % CHART_COLORS.length]};
+  });
+  const maxY = Math.max(10, ...series.map(s => s.total));
+  const yStep = maxY > 100 ? 50 : (maxY > 50 ? 20 : 10);
+  const yMax = Math.ceil(maxY / yStep) * yStep;
+  const W = 960, H = 420, L = 56, R = 16, T = 14, B = 44;
+  const x = t => L + (t - start) / (end - start) * (W - L - R);
+  const y = v => T + (1 - v / yMax) * (H - T - B);
+  const fmtHour = t => new Date(t).toLocaleString("ja-JP",
+    {timeZone:"Asia/Tokyo", month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit"});
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="上位10 CVEの累積投稿数グラフ">`;
+  for(let v = 0; v <= yMax; v += yStep){
+    svg += `<line x1="${L}" y1="${y(v)}" x2="${W-R}" y2="${y(v)}" stroke="var(--border)" stroke-width="1"/>` +
+           `<text x="${L-8}" y="${y(v)+4}" text-anchor="end" font-size="12" fill="var(--muted)">${v}</text>`;
+  }
+  const tickMs = 4 * 3600 * 1000;
+  for(let t = start; t <= end; t += tickMs){
+    svg += `<line x1="${x(t)}" y1="${T}" x2="${x(t)}" y2="${H-B}" stroke="var(--border)" stroke-width="0.5" opacity="0.6"/>` +
+           `<text x="${x(t)}" y="${H-B+18}" text-anchor="middle" font-size="12" fill="var(--muted)">${fmtHour(t)}</text>`;
+  }
+  svg += `<text x="${L-8}" y="${T-2}" text-anchor="end" font-size="12" fill="var(--muted)">件</text>`;
+  for(const s of series){
+    let d = `M ${x(start).toFixed(1)} ${y(0).toFixed(1)}`;
+    s.times.forEach((t,i) => {
+      d += ` L ${x(t).toFixed(1)} ${y(i).toFixed(1)} L ${x(t).toFixed(1)} ${y(i+1).toFixed(1)}`;
+    });
+    d += ` L ${x(end).toFixed(1)} ${y(s.total).toFixed(1)}`;
+    svg += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round">` +
+           `<title>${esc(s.cve)}: ${s.total}件</title></path>` +
+           `<circle cx="${x(end)}" cy="${y(s.total)}" r="3.2" fill="${s.color}"/>`;
+  }
+  svg += `</svg>`;
+  chartEl.innerHTML = svg;
+  legendEl.innerHTML = series.map(s =>
+    `<span class="item"><span class="swatch" style="background:${s.color}"></span>${esc(s.cve)}（${s.total}件）</span>`
+  ).join("");
+  document.getElementById("chart-note").textContent =
+    `対象期間 ${fmtDateTime(DATA.window.start_jst)} 〜 ${fmtDateTime(DATA.window.end_jst)} の開始時点を0として、` +
+    `投稿時刻順に累積した件数です。横軸は時間（JST、4時間刻み）、縦軸は累積投稿件数。`;
+}
+function render(){
+  if(!DATA) return;
+  const q = document.getElementById("q").value.trim().toLowerCase();
+  const maxCount = Math.max(1, ...DATA.ranking.map(r => r.count));
+  const rows = DATA.ranking.filter(r => matchesMode(r) && (!q || rowText(r).includes(q)));
+  document.getElementById("ranking-body").innerHTML = rows.length ? rows.map((row,i) => `
+    <tr>
+      <td class="rank">${i+1}</td>
+      <td>
+        <span class="cve-id"><a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(row.cve_id)}"
+          target="_blank" rel="noopener">${esc(row.cve_id)}</a></span>${kevBadge(row)}
+        ${enrichmentHtml(row)}
+      </td>
+      <td class="count-cell"><span class="count-num">${row.count}</span>件
+        <div class="bar-wrap"><div class="bar" style="width:${Math.round(row.count/maxCount*100)}%"></div></div>
+      </td>
+    </tr>`).join("")
+    : `<tr><td colspan="3" class="muted">条件に合うCVEはありません。</td></tr>`;
+
+  document.getElementById("filter-status").textContent =
+    `CVE ${rows.length}種類 / 全${DATA.cve_kinds}種類を表示中（投稿は全${DATA.total_posts}件）`;
+}
+async function load(){
+  try{
+    const res = await fetch("data/cve.json", {cache:"no-store"});
+    if(!res.ok) throw new Error("HTTP " + res.status);
+    DATA = await res.json();
+    document.getElementById("meta").innerHTML = `
+      <span>最終確認 <b>${fmtDateTime(DATA.last_checked_at_jst)}</b></span>
+      <span>対象期間 <b>${fmtDateTime(DATA.window.start_jst)} 〜 ${fmtDateTime(DATA.window.end_jst)}</b></span>
+      <span>投稿 <b>${DATA.total_posts}件</b></span>
+      <span>CVE <b>${DATA.cve_kinds}種類</b></span>`;
+    const started = new Date(DATA.monitoring_started_at_jst);
+    if(Date.now() - started.getTime() < 24*3600*1000){
+      document.getElementById("building-note").innerHTML =
+        `<div class="note small">累計は構築中です。モニタリング開始（${fmtDateTime(DATA.monitoring_started_at_jst)}）から24時間経過後に、直近24時間分がそろいます。</div>`;
+    }
+    renderChart();
+    render();
+  }catch(err){
+    document.getElementById("meta").innerHTML =
+      `<span style="color:var(--danger)">データ（data/cve.json）を読み込めませんでした: ${esc(err.message)}</span>`;
+  }
+}
+document.getElementById("q").addEventListener("input", render);
+document.querySelectorAll(".chip").forEach(btn => btn.addEventListener("click", () => {
+  filterMode = btn.dataset.filter;
+  document.querySelectorAll(".chip").forEach(b =>
+    b.setAttribute("aria-pressed", String(b === btn)));
+  render();
+}));
+load();
+</script>
+</body>
+</html>
