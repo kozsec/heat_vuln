@@ -313,6 +313,10 @@ async function load(){
       <span>対象期間 <b>${fmtDateTime(DATA.window.start_jst)} 〜 ${fmtDateTime(DATA.window.end_jst)}</b></span>
       <span>投稿 <b>${DATA.total_posts}件</b></span>
       <span>CVE <b>${DATA.cve_kinds}種類</b></span>`;
+    if(DATA.window_note){
+      document.getElementById("building-note").innerHTML =
+        `<div class="note small">${esc(DATA.window_note)}</div>`;
+    }
     const started = new Date(DATA.monitoring_started_at_jst);
     if(Date.now() - started.getTime() < 24*3600*1000){
       document.getElementById("building-note").innerHTML =
