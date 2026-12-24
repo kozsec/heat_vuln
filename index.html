@@ -78,6 +78,13 @@
   .chart-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:8px 2px 0;font-size:13px}
   .chart-legend .item{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
   .chart-legend .swatch{width:18px;height:3px;border-radius:2px;flex:none}
+  .panel-table{max-height:70vh}
+  table.excel{min-width:1400px;font-size:13.5px}
+  table.excel td{padding:6px 8px;white-space:nowrap}
+  table.excel td.wrap{white-space:normal;min-width:160px}
+  table.excel td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .copy-btn{padding:6px 14px;border:1px solid var(--accent);border-radius:8px;
+    background:var(--accent);color:#fff;cursor:pointer;font-size:13.5px;font-weight:700}
   footer{margin-top:28px}
 </style>
 </head>
@@ -113,6 +120,21 @@
     </table>
   </div>
 
+
+  <h2>表形式（Excel貼り付け用）</h2>
+  <div class="controls">
+    <button class="copy-btn" id="copy-tsv">表をコピー（TSV）</button>
+    <span class="muted small" id="copy-status">コピーしてExcelに貼り付けると、そのまま表になります。絞り込み・検索の結果が反映されます。EPSSは％値、KEVは有／無です。</span>
+  </div>
+  <div class="panel panel-table">
+    <table class="excel" id="excel-table">
+      <thead><tr>
+        <th>順位</th><th>ポスト件数</th><th>CVE番号</th><th>事業者名</th><th>製品名</th>
+        <th>CVSSスコア</th><th>CVSSベクター</th><th>KEV有無</th><th>EPSS（%）</th><th>PoCリンク</th>
+      </tr></thead>
+      <tbody id="excel-body"><tr><td colspan="10" class="muted">読み込み中…</td></tr></tbody>
+    </table>
+  </div>
 
   <footer class="muted small">
     データ: <a href="data/cve.json">data/cve.json</a>（依頼があった日に1日1回、過去24時間分を収集して更新）／
@@ -281,11 +303,48 @@ function renderChart(){
     `対象期間 ${fmtDateTime(DATA.window.start_jst)} 〜 ${fmtDateTime(DATA.window.end_jst)} の開始時点を0として、` +
     `投稿時刻順に累積した件数です。横軸は時間（JST、4時間刻み）、縦軸は累積投稿件数。`;
 }
+let currentRows = [];
+function tableCells(row, rank){
+  const e = row.enrichment || {};
+  const pocLinks = (e.poc && e.poc.status === "found" ? (e.poc.links||[]) : [])
+    .map(l => l.url).filter(Boolean);
+  return {
+    rank,
+    count: row.count,
+    cve: row.cve_id,
+    vendors: (e.vendors||[]).join(", "),
+    products: (e.products||[]).join(", "),
+    cvssScore: e.cvss ? e.cvss.base_score : "",
+    cvssVector: e.cvss ? (e.cvss.vector||"") : "",
+    kev: e.kev && e.kev.listed != null ? (e.kev.listed ? "有" : "無") : "",
+    epss: e.epss && e.epss.score != null ? Math.round(e.epss.score*10000)/100 : "",
+    pocLinks,
+  };
+}
+function renderTable(rows){
+  currentRows = rows;
+  document.getElementById("excel-body").innerHTML = rows.length ? rows.map(({row, rank}) => {
+    const c = tableCells(row, rank);
+    const poc = c.pocLinks.length
+      ? c.pocLinks.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(u)}</a>`).join("<br>")
+      : "";
+    return `<tr>
+      <td class="num">${c.rank}</td><td class="num">${c.count}</td>
+      <td><a href="https://nvd.nist.gov/vuln/detail/${encodeURIComponent(c.cve)}" target="_blank" rel="noopener">${esc(c.cve)}</a></td>
+      <td class="wrap">${esc(c.vendors)}</td><td class="wrap">${esc(c.products)}</td>
+      <td class="num">${esc(c.cvssScore)}</td><td class="vector">${esc(c.cvssVector)}</td>
+      <td>${esc(c.kev)}</td><td class="num">${esc(c.epss)}</td>
+      <td class="wrap">${poc}</td>
+    </tr>`;
+  }).join("")
+  : `<tr><td colspan="10" class="muted">条件に合うCVEはありません。</td></tr>`;
+}
 function render(){
   if(!DATA) return;
   const q = document.getElementById("q").value.trim().toLowerCase();
   const maxCount = Math.max(1, ...DATA.ranking.map(r => r.count));
   const rows = DATA.ranking.filter(r => matchesMode(r) && (!q || rowText(r).includes(q)));
+  renderTable(rows.map(row => ({row, rank: DATA.ranking.indexOf(row) + 1})));
   document.getElementById("ranking-body").innerHTML = rows.length ? rows.map((row,i) => `
     <tr>
       <td class="rank">${i+1}</td>
@@ -329,6 +388,22 @@ async function load(){
       `<span style="color:var(--danger)">データ（data/cve.json）を読み込めませんでした: ${esc(err.message)}</span>`;
   }
 }
+document.getElementById("copy-tsv").addEventListener("click", async () => {
+  const clean = v => String(v ?? "").replace(/[\t\r\n]+/g, " ");
+  const header = ["順位","ポスト件数","CVE番号","事業者名","製品名","CVSSスコア","CVSSベクター","KEV有無","EPSS（%）","PoCリンク"];
+  const lines = [header.join("\t")].concat(currentRows.map(({row, rank}) => {
+    const c = tableCells(row, rank);
+    return [c.rank, c.count, c.cve, c.vendors, c.products, c.cvssScore,
+            c.cvssVector, c.kev, c.epss, c.pocLinks.join(" ")].map(clean).join("\t");
+  }));
+  const status = document.getElementById("copy-status");
+  try{
+    await navigator.clipboard.writeText(lines.join("\n"));
+    status.textContent = `${currentRows.length}行をコピーしました。Excelに貼り付けてください。`;
+  }catch(err){
+    status.textContent = "コピーできませんでした。表を選択して手動でコピーしてください。";
+  }
+});
 document.getElementById("q").addEventListener("input", render);
 document.querySelectorAll(".chip").forEach(btn => btn.addEventListener("click", () => {
   filterMode = btn.dataset.filter;
